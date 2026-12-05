@@ -26,5 +26,37 @@ struct AulaF75MaxDriverApp: App {
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1040, height: 700)
         .windowResizability(.contentMinSize)
+
+        // A guitar in the menu bar while Guitar Mode is on.
+        MenuBarExtra(isInserted: Binding(get: { model.guitarModeOn }, set: { _ in })) {
+            GuitarMenuBarMenu()
+                .environmentObject(model.guitar)
+        } label: {
+            Image(systemName: "guitars.fill")
+                .accessibilityLabel(L10n.text("Guitar Mode is on"))
+        }
+    }
+}
+
+/// The menu under the menu bar guitar.
+private struct GuitarMenuBarMenu: View {
+    @EnvironmentObject private var guitar: GuitarController
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        Text(L10n.text("Guitar Mode is on"))
+        Button(L10n.text("Turn Off Guitar Mode")) {
+            guitar.stopLights(reason: nil)
+        }
+        Divider()
+        Button(L10n.text("Open Aula F75 Max Driver")) {
+            // Bring the existing window forward; open one only if it was closed.
+            if let window = NSApp.windows.first(where: { $0.identifier?.rawValue.hasPrefix("main") == true }) {
+                window.makeKeyAndOrderFront(nil)
+            } else {
+                openWindow(id: "main")
+            }
+            NSApp.activate()
+        }
     }
 }

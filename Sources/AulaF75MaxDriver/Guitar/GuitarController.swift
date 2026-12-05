@@ -69,7 +69,9 @@ final class GuitarController: ObservableObject {
     @Published private(set) var learnedHardLevel: Float = StrumLightPlanner.defaultHardLevel
 
     // Lights
-    @Published private(set) var lightsOn = false
+    @Published private(set) var lightsOn = false {
+        didSet { app?.guitarModeOn = lightsOn }
+    }
     @Published private(set) var lightStats = GuitarLightSender.Stats()
     @Published var color: Color {
         didSet { defaults.set(color.rgb24, forKey: Keys.color); pushColor() }
@@ -93,6 +95,15 @@ final class GuitarController: ObservableObject {
         didSet { defaults.set(mergeWindow, forKey: Keys.mergeWindow); pushSettings() }
     }
 
+    /// Fn+G (once set up) and ⌃⌥⌘G turn Guitar Mode on and off from any app.
+    @Published var shortcutEnabled: Bool {
+        didSet {
+            guard shortcutEnabled != oldValue else { return }
+            defaults.set(shortcutEnabled, forKey: Keys.shortcutEnabled)
+            shortcutEnabled ? shortcut.register() : shortcut.unregister()
+        }
+    }
+
     weak var app: AppViewModel?
 
     private enum Keys {
@@ -104,6 +115,7 @@ final class GuitarController: ObservableObject {
         static let hardLevel = "guitar.hardLevel"
         static let strumJump = "guitar.strumJump"
         static let mergeWindow = "guitar.mergeWindow"
+        static let shortcutEnabled = "guitar.shortcutEnabled"
         static func filter(_ uid: String) -> String { "guitar.loopbackFilter.\(uid)" }
     }
 
@@ -116,6 +128,7 @@ final class GuitarController: ObservableObject {
     private var lastStrumDate = Date()
     private var restoreState: (lighting: LightingSettings, responseLevel: Int, sleepTime: Int)?
     private var terminationObserver: NSObjectProtocol?
+    private lazy var shortcut = GuitarShortcut { [weak self] in self?.toggleFromShortcut() }
 
     init() {
         processor = GuitarProcessor(capture: capture, sender: sender)
@@ -127,6 +140,7 @@ final class GuitarController: ObservableObject {
         hardLevel = defaults.object(forKey: Keys.hardLevel) as? Float ?? StrumLightPlanner.defaultHardLevel
         strumJump = defaults.object(forKey: Keys.strumJump) as? Float ?? 6
         mergeWindow = defaults.object(forKey: Keys.mergeWindow) as? Double ?? 0.15
+        shortcutEnabled = defaults.object(forKey: Keys.shortcutEnabled) as? Bool ?? true
 
         processor.onSnapshot = { [weak self] snapshot in
             Task { @MainActor in self?.apply(snapshot) }
@@ -143,6 +157,7 @@ final class GuitarController: ObservableObject {
         pushColor()
         refreshDevices()
         watchDevices()
+        if shortcutEnabled { shortcut.register() }
         terminationObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.willTerminateNotification, object: nil, queue: .main
         ) { [weak self] _ in
@@ -307,15 +322,51 @@ final class GuitarController: ObservableObject {
         lightsOn ? stopLights(reason: nil) : startLights()
     }
 
-    func startLights() {
-        guard !lightsOn else { return }
+    // MARK: - Shortcut
+
+    /// Whether the saved Fn layer maps G to F18. (The keyboard can't report
+    /// its keymap over the receiver, so this is what the app last sent.)
+    var isFnGSetUp: Bool {
+        app?.keymapProfile[.fn][GuitarShortcut.fnLayerKey] == GuitarShortcut.fnLayerAction
+    }
+
+    /// Maps Fn+G to F18 on the keyboard (needs the USB-C cable once). Other
+    /// Fn layer changes made in Key Mapping are kept.
+    func setUpFnG() {
+        guard let app else { return }
+        app.setKeymapAction(GuitarShortcut.fnLayerAction, for: GuitarShortcut.fnLayerKey, in: .fn)
+        app.applyKeymap(layer: .fn)
+    }
+
+    /// From Fn+G or ⌃⌥⌘G, usually with the app in the background: the
+    /// keyboard lights are the feedback, and a beep means it couldn't start.
+    private func toggleFromShortcut() {
+        if lightsOn {
+            stopLights(reason: L10n.text("Guitar Mode off (shortcut): lighting and sleep setting restored."))
+        } else {
+            startLights { started in
+                if !started { NSSound.beep() }
+            }
+        }
+    }
+
+    func startLights(then completion: ((Bool) -> Void)? = nil) {
+        guard !lightsOn else {
+            completion?(true)
+            return
+        }
         guard let app, app.isDonglePresent else {
             errorMessage = L10n.text("Plug in the 2.4G receiver to light up the keyboard.")
+            completion?(false)
             return
         }
         guard isListening else {
             startListening { [weak self] started in
-                if started { self?.startLights() }
+                guard let self, started else {
+                    completion?(false)
+                    return
+                }
+                self.startLights(then: completion)
             }
             return
         }
@@ -340,6 +391,7 @@ final class GuitarController: ObservableObject {
         lastStrumDate = Date()
         startAutoOff()
         log(L10n.text("Guitar Mode on: the keyboard lights up when you strum."))
+        completion?(true)
     }
 
     func stopLights(reason: String?) {

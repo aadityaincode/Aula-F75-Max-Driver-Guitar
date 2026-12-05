@@ -29,7 +29,10 @@ struct GuitarView: View {
                 .fixedSize(horizontal: false, vertical: true)
                 liveCard
                 ResponsiveColumns {
-                    macAudioCard
+                    VStack(alignment: .leading, spacing: 16) {
+                        macAudioCard
+                        shortcutCard
+                    }
                     strengthCard
                 }
             }
@@ -151,6 +154,43 @@ struct GuitarView: View {
         return L10n.format("%@ (%@)", WirelessAulaLabels.rgbModeTitle(lighting.mode), colour)
     }
 
+    // MARK: - Shortcut
+
+    private var shortcutCard: some View {
+        GroupBox {
+            VStack(alignment: .leading, spacing: 8) {
+                CardRow(title: L10n.text("Fn+G turns Guitar Mode on and off"),
+                        detail: L10n.text("From any app while this app runs (Launch at Login keeps it ready). ⌃⌥⌘G works too, without setup.")) {
+                    Toggle(L10n.text("Keyboard shortcut"), isOn: $guitar.shortcutEnabled)
+                        .toggleStyle(.switch)
+                        .labelsHidden()
+                }
+                if guitar.shortcutEnabled {
+                    Divider()
+                    HStack(alignment: .center, spacing: 12) {
+                        if guitar.isFnGSetUp {
+                            Label(L10n.text("Fn+G is set up on the keyboard."), systemImage: "checkmark.circle.fill")
+                                .font(.caption)
+                                .foregroundStyle(.green)
+                        } else {
+                            CardFootnote(L10n.text("One-time setup: connect the keyboard with the USB-C cable, then set up Fn+G. It makes Fn+G send F18, which the app listens for."))
+                        }
+                        Spacer(minLength: 8)
+                        Button(guitar.isFnGSetUp ? L10n.text("Set Up Again") : L10n.text("Set Up Fn+G")) {
+                            guitar.setUpFnG()
+                        }
+                        .disabled(model.isWorking)
+                    }
+                    if let status = model.keymapStatus {
+                        CardFootnote(status)
+                    }
+                }
+            }
+        } label: {
+            Label(L10n.text("Shortcut"), systemImage: "keyboard")
+        }
+    }
+
     // MARK: - Live
 
     private var liveCard: some View {
@@ -254,9 +294,17 @@ struct GuitarView: View {
                           systemImage: status.isCalibrated ? "checkmark.circle.fill" : "exclamationmark.circle")
                         .foregroundStyle(status.isCalibrated ? .green : .orange)
                         .font(.callout)
-                    Text(L10n.format("Loopback delay %.1f ms, drifting %.1f samples/s", delay / max(guitar.sampleRate, 1) * 1000, status.drift))
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
+                    // Without recent Mac audio the delay is only a guess
+                    // (it is found again when the music resumes).
+                    if (status.secondsSinceMeasured ?? 0) > 3 {
+                        Text(L10n.text("Mac audio paused: the delay is checked again when it plays."))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text(L10n.format("Loopback delay %.1f ms, drifting %.1f samples/s", delay / max(guitar.sampleRate, 1) * 1000, status.drift))
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
                 }
             } else if (guitar.macLevel ?? AudioLevel.silence) > -70 {
                 Label(L10n.text("Finding the Mac audio in the guitar input…"), systemImage: "magnifyingglass")

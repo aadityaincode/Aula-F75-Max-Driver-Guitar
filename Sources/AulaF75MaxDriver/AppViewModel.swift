@@ -30,6 +30,9 @@ final class AppViewModel: ObservableObject {
     @Published var wirelessEndpoints: [HIDEndpointInfo] = []
     @Published var logLines: [String] = []
     @Published var isWorking = false
+    /// Mirrors `guitar.lightsOn` for the menu bar icon (the app's scenes
+    /// observe this model, not the guitar controller).
+    @Published var guitarModeOn = false
     @Published var selectedFile: URL? {
         didSet { refreshScreenPreview() }
     }

@@ -55,8 +55,9 @@ final class AppViewModel: ObservableObject {
     /// The lighting controls' values when the app started, so "has the user
     /// edited anything yet?" can be answered before anything is applied.
     private(set) var launchLighting: LightingSettings?
-    @Published var keyResponseLevel = 1
-    @Published var sleepTime = 1
+    @Published var keyResponseLevel = UserDefaults.standard.object(forKey: AppViewModel.keyResponseKey) as? Int ?? 1
+    /// Remembered so Guitar Mode can restore it after forcing "No Sleep".
+    @Published var sleepTime = UserDefaults.standard.object(forKey: AppViewModel.sleepTimeKey) as? Int ?? 1
     @Published var gameModeEnabled = false
     @Published var launchAtLoginEnabled = LaunchAtLogin.isEnabled
     @Published var selectedLanguageCode: String
@@ -69,6 +70,11 @@ final class AppViewModel: ObservableObject {
     @Published private(set) var keymapStatus: String?
 
     private static let keymapProfileKey = "keymap.f75max.localProfile"
+    nonisolated private static let keyResponseKey = "performance.keyResponseLevel"
+    nonisolated private static let sleepTimeKey = "performance.sleepTime"
+    nonisolated private static let rememberedLightingKey = "lighting.lastApplied"
+    /// Guitar Mode (the Guitar page).
+    let guitar = GuitarController()
     private let batteryRefreshIntervalNanoseconds: UInt64 = 300_000_000_000
     private let batteryNotificationService = BatteryNotificationService.shared
     private var deviceMonitor: HIDDeviceMonitor?
@@ -100,7 +106,13 @@ final class AppViewModel: ObservableObject {
             .flatMap { try? JSONDecoder().decode(KeymapProfile.self, from: $0) } ?? KeymapProfile()
         let storedCode = UserDefaults.standard.string(forKey: "app.language.code") ?? "system"
         selectedLanguageCode = L10n.configure(languageCode: storedCode)
+        // The keyboard can't report its lighting, so start from the last
+        // lighting this app applied (also what Guitar Mode restores).
+        if let remembered = Self.rememberedLighting {
+            loadLighting(remembered)
+        }
         launchLighting = lightingSettings
+        guitar.app = self
     }
 
     var isWiredDevicePresent: Bool {
@@ -413,6 +425,19 @@ final class AppViewModel: ObservableObject {
         )
     }
 
+    /// The last lighting this app applied, kept across launches.
+    static var rememberedLighting: LightingSettings? {
+        UserDefaults.standard.data(forKey: rememberedLightingKey)
+            .flatMap { try? JSONDecoder().decode(LightingSettings.self, from: $0) }
+    }
+
+    /// What Guitar Mode puts back when it stops: the lighting last applied
+    /// (this session, or remembered from an earlier one), else the Lighting
+    /// page's controls.
+    var lightingToRestore: LightingSettings {
+        lastAppliedLighting ?? Self.rememberedLighting ?? lightingSettings
+    }
+
     /// True when the controls differ from what was last sent to the keyboard.
     var hasUnappliedLighting: Bool {
         lastAppliedLighting != lightingSettings
@@ -455,6 +480,9 @@ final class AppViewModel: ObservableObject {
             )
             await MainActor.run {
                 self.lastAppliedLighting = applied
+                if let data = try? JSONEncoder().encode(applied) {
+                    UserDefaults.standard.set(data, forKey: Self.rememberedLightingKey)
+                }
             }
             let colorText = colorful ? L10n.text("Colorful") : String(format: "#%06X", color)
             return L10n.format(
@@ -474,6 +502,8 @@ final class AppViewModel: ObservableObject {
         runTask(startMessage: L10n.text("Applying performance settings...")) {
             let device = try WirelessAulaDevice.connect()
             try device.applyPerformance(level: level, sleepTime: sleep)
+            UserDefaults.standard.set(level, forKey: Self.keyResponseKey)
+            UserDefaults.standard.set(sleep, forKey: Self.sleepTimeKey)
             return L10n.format(
                 "Performance set: %@, sleep %@.",
                 WirelessAulaLabels.keyResponseTitle(level),
@@ -672,6 +702,11 @@ final class AppViewModel: ObservableObject {
                 }
             }
         }
+    }
+
+    /// Adds a line to the Activity Log (also used by Guitar Mode).
+    func log(_ message: String) {
+        appendLog(message)
     }
 
     private func appendLog(_ message: String) {

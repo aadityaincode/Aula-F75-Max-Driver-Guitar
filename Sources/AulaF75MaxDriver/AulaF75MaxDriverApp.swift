@@ -13,6 +13,7 @@ struct AulaF75MaxDriverApp: App {
                 .task { UpdateStore.shared.checkIfDue() }
                 .onChange(of: scenePhase) { _, phase in if phase == .active { UpdateStore.shared.checkIfDue() } }
                 .environmentObject(model)
+                .environmentObject(model.guitar)
                 .environmentObject(profiles)
         }
         // The title bar is hidden so the sidebar runs under the window

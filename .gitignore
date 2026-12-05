@@ -19,6 +19,9 @@ DerivedData/
 
 # Brainstorm mockups and plan-execution scratch
 .superpowers/
+workspace/
 
 # Python build/test caches
 __pycache__/
+
+.vscode/

@@ -27,5 +27,9 @@
   <string>14.0</string>
   <key>NSHighResolutionCapable</key>
   <true/>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Guitar Mode listens to your guitar's audio input (for example a USB pedal) to light up the keyboard when you strum.</string>
+  <key>NSAudioCaptureUsageDescription</key>
+  <string>Guitar Mode hears the Mac's own audio so it can ignore music that your audio interface loops back into the guitar input.</string>
 </dict>
 </plist>

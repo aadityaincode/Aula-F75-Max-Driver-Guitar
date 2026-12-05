@@ -98,7 +98,7 @@ struct LightingView: View {
                     .labelsHidden()
                 }
                 ControlCard(title: L10n.text("Colour"), systemImage: "paintpalette") {
-                    HStack {
+                    VStack(alignment: .leading, spacing: 10) {
                         Picker(L10n.text("Colour"), selection: $model.rgbColorful) {
                             Text(L10n.text("Rainbow")).tag(true)
                             Text(L10n.text("Single colour")).tag(false)
@@ -106,8 +106,7 @@ struct LightingView: View {
                         .pickerStyle(.segmented)
                         .labelsHidden()
 
-                        ColorPicker(L10n.text("Pick a colour"), selection: $model.rgbColor, supportsOpacity: false)
-                            .labelsHidden()
+                        RGBColorEditor(color: $model.rgbColor)
                             .disabled(model.rgbColorful)
                             .opacity(model.rgbColorful ? 0.4 : 1)
                     }

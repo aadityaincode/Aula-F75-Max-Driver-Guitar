@@ -246,6 +246,9 @@ extension View {
 /// Cards as soft filled panels with no outline. The system GroupBox draws a
 /// light border that looks like stray lines on a dark window.
 struct CardGroupBoxStyle: GroupBoxStyle {
+    /// Stretch to the height offered, so cards side by side match.
+    var fillsHeight = false
+
     func makeBody(configuration: Configuration) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             configuration.label
@@ -254,7 +257,7 @@ struct CardGroupBoxStyle: GroupBoxStyle {
             configuration.content
         }
         .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, maxHeight: fillsHeight ? .infinity : nil, alignment: .topLeading)
         .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 }

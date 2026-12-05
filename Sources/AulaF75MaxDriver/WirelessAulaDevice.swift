@@ -168,7 +168,9 @@ final class WirelessAulaDevice {
         return pipe.percent
     }
 
-    func applyRGB(mode: Int, brightness: Int, speed: Int, direction: Int, colorful: Bool, color: Int) throws {
+    /// `commit: false` skips the 0x0f report and its 50 ms pause on the
+    /// receiver; the LED report works on its own (Guitar Mode uses this).
+    func applyRGB(mode: Int, brightness: Int, speed: Int, direction: Int, colorful: Bool, color: Int, commit: Bool = true) throws {
         let normalizedMode = min(max(mode, 0), 31)
         let normalizedBrightness = min(max(brightness, 1), 5)
         let normalizedSpeed = min(max(speed, 1), 5)
@@ -178,8 +180,10 @@ final class WirelessAulaDevice {
         switch transport {
         case .dongleRaw:
             try validateRawOutput()
-            try sendRawReport(Self.rgbCommitReport())
-            Thread.sleep(forTimeInterval: 0.05)
+            if commit {
+                try sendRawReport(Self.rgbCommitReport())
+                Thread.sleep(forTimeInterval: 0.05)
+            }
             try sendRawReport(Self.rgbLEDReport(
                 mode: normalizedMode,
                 brightness: normalizedBrightness,
@@ -241,9 +245,15 @@ final class WirelessAulaDevice {
         }
     }
 
+    /// Guitar Mode sends from its own queue while the app may be polling the
+    /// battery, so reports to the receiver go out one at a time.
+    private static let sendLock = NSLock()
+
     private func sendRawReport(_ report: [UInt8]) throws {
-        let result = report.withUnsafeBufferPointer { pointer in
-            IOHIDDeviceSetReport(rawDevice, kIOHIDReportTypeOutput, 0, pointer.baseAddress!, report.count)
+        let result = Self.sendLock.withLock {
+            report.withUnsafeBufferPointer { pointer in
+                IOHIDDeviceSetReport(rawDevice, kIOHIDReportTypeOutput, 0, pointer.baseAddress!, report.count)
+            }
         }
         guard result == kIOReturnSuccess else {
             throw AulaError.hidFailed("\(transport.label) SET_REPORT", Int32(result))

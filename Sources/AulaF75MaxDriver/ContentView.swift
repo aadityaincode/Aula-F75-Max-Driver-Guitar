@@ -110,7 +110,8 @@ struct ContentView: View {
     /// Invisible buttons that give each page a numbered shortcut.
     private var pageShortcuts: some View {
         ZStack {
-            ForEach(Array(SidebarPage.allCases.enumerated()), id: \.element) { index, page in
+            // ⌘1…⌘9 only: a tenth page has no single-digit key.
+            ForEach(Array(SidebarPage.allCases.prefix(9).enumerated()), id: \.element) { index, page in
                 Button("") { selection = page }
                     .keyboardShortcut(KeyEquivalent(Character("\(index + 1)")), modifiers: .command)
             }
@@ -164,6 +165,7 @@ struct ContentView: View {
         case .activityLog: ActivityLogView()
         case .guide: KeyboardGuideView()
         case .keymap: KeymapView()
+        case .guitar: GuitarView()
         }
     }
 }

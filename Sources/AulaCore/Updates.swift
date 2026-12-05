@@ -49,7 +49,8 @@ public struct AppRelease: Codable, Sendable {
     public let prerelease: Bool
     public let assets: [Asset]
     public var version: ReleaseVersion? { ReleaseVersion(tag_name) }
-    public static let repository = "VitalyArt/Aula-F75-Max-Driver"
+    /// This fork's releases (the original app's would replace Guitar Mode).
+    public static let repository = "aadityaincode/Aula-F75-Max-Driver-Guitar"
     public static func trustedURL(_ value: String, asset: Bool = false) -> URL? {
         guard let url = URL(string: value), url.scheme == "https", url.host == "github.com",
               url.user == nil, url.password == nil, url.port == nil,

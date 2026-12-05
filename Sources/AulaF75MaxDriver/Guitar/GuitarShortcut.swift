@@ -28,7 +28,9 @@ final class GuitarShortcut {
         guard hotKeys.isEmpty else { return }
         var eventType = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
         let context = Unmanaged.passUnretained(self).toOpaque()
-        InstallEventHandler(GetApplicationEventTarget(), { _, _, context in
+        // The event dispatcher target (not the application target) receives
+        // hot keys while another app is in front.
+        InstallEventHandler(GetEventDispatcherTarget(), { _, _, context in
             guard let context else { return OSStatus(eventNotHandledErr) }
             let shortcut = Unmanaged<GuitarShortcut>.fromOpaque(context).takeUnretainedValue()
             MainActor.assumeIsolated { shortcut.action() }
@@ -43,7 +45,7 @@ final class GuitarShortcut {
         for (index, key) in keys.enumerated() {
             var ref: EventHotKeyRef?
             let id = EventHotKeyID(signature: OSType(0x4155_4C47), id: UInt32(index + 1)) // "AULG"
-            if RegisterEventHotKey(UInt32(key.code), UInt32(key.modifiers), id, GetApplicationEventTarget(), 0, &ref) == noErr,
+            if RegisterEventHotKey(UInt32(key.code), UInt32(key.modifiers), id, GetEventDispatcherTarget(), 0, &ref) == noErr,
                let ref {
                 hotKeys.append(ref)
             }

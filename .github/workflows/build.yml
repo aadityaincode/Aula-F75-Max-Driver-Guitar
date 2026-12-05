@@ -41,19 +41,13 @@ jobs:
       - name: Build macOS DMG
         run: make macos-dmg
 
-      - name: Sign macOS update feed
-        if: startsWith(github.ref, 'refs/tags/')
-        env:
-          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
-        run: make macos-appcast
-
+      # No signed update feed: this fork has no Sparkle key, so the app
+      # offers its releases as a plain download.
       - name: Upload macOS artifact
         uses: actions/upload-artifact@v4
         with:
           name: aula-f75-max-driver-macos-dmg
-          path: |
-            build/Aula F75 Max Driver.dmg
-            build/macos.appcast.xml
+          path: build/Aula F75 Max Driver.dmg
           if-no-files-found: error
 
   linux-build:
@@ -122,41 +116,23 @@ jobs:
       - name: Test Android app
         run: make android-test
 
+      # Releases here are macOS only (no Android signing key in this fork),
+      # so the debug APK is built for every push and tag.
       - name: Build Android debug APK
-        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
         run: make android-build
 
       - name: Upload Android debug artifact
-        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
         uses: actions/upload-artifact@v4
         with:
           name: aula-f75-max-driver-android-debug-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
 
-      - name: Build Android release APK
-        if: startsWith(github.ref, 'refs/tags/')
-        env:
-          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_RELEASE_KEYSTORE_BASE64 }}
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_RELEASE_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEY_PASSWORD }}
-        run: make android-release
-
-      - name: Upload Android release artifact
-        if: startsWith(github.ref, 'refs/tags/')
-        uses: actions/upload-artifact@v4
-        with:
-          name: aula-f75-max-driver-android-apk
-          path: android/app/build/outputs/apk/release/app-release.apk
-          if-no-files-found: error
-
+  # Pushing a tag such as v1.0.0 (or v1.1.0-beta.1 for a test release)
+  # publishes a GitHub release with the macOS DMG.
   release:
     if: startsWith(github.ref, 'refs/tags/')
-    needs:
-      - macos-dmg
-      - linux-build
-      - android-build
+    needs: macos-dmg
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -174,37 +150,14 @@ jobs:
           name: aula-f75-max-driver-macos-dmg
           path: release
 
-      - name: Download Linux artifacts
-        uses: actions/download-artifact@v4
-        with:
-          pattern: aula-f75-max-driver-linux-*
-          merge-multiple: true
-          path: release
-
-      - name: Download Android artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: aula-f75-max-driver-android-apk
-          path: release
-
-      - name: Publish release installers and signed feed
+      - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
-          SOURCE_LINUX_DEB: app-amd64.deb
-          SOURCE_LINUX_ARM64_DEB: app-arm64.deb
-        run: make release-publish RELEASE_DIR=release RELEASE_TAG="$GITHUB_REF_NAME"
-
-  publish-update-pages:
-    if: startsWith(github.ref, 'refs/tags/')
-    needs: release
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      actions: write
-    steps:
-      - name: Request Pages publication from the default branch
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-        run: gh workflow run pages.yml --ref "$DEFAULT_BRANCH" -f release_tag="$GITHUB_REF_NAME"
+          TAG: ${{ github.ref_name }}
+        run: |
+          # The app's update check looks for AulaF75MaxDriver-v<version>.dmg.
+          dmg="release/AulaF75MaxDriver-v${AULA_RELEASE_VERSION}.dmg"
+          mv "release/Aula F75 Max Driver.dmg" "$dmg"
+          prerelease=""
+          case "$AULA_RELEASE_VERSION" in *-*) prerelease="--prerelease" ;; esac
+          gh release create "$TAG" "$dmg" --title "Aula F75 Max Driver $TAG" --generate-notes $prerelease

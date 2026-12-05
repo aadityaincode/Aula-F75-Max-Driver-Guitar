@@ -280,7 +280,9 @@ final class GuitarAudioCapture: @unchecked Sendable {
             kAudioAggregateDeviceMainSubDeviceKey: guitarUID,
             kAudioAggregateDeviceIsPrivateKey: true,
             kAudioAggregateDeviceIsStackedKey: false,
-            kAudioAggregateDeviceTapAutoStartKey: true,
+            // Auto-start would run the device only while the Mac plays
+            // something, so the guitar alone gave no audio at all.
+            kAudioAggregateDeviceTapAutoStartKey: false,
             kAudioAggregateDeviceSubDeviceListKey: [[kAudioSubDeviceUIDKey: guitarUID]],
             kAudioAggregateDeviceTapListKey: [[kAudioSubTapDriftCompensationKey: true,
                                                kAudioSubTapUIDKey: description.uuid.uuidString]]

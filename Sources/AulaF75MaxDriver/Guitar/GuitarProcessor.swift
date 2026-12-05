@@ -38,6 +38,7 @@ final class GuitarProcessor: @unchecked Sendable {
     private var detector = StrumDetector(sampleRate: 44_100)
     private var planner = StrumLightPlanner()
     private var canceller: LoopbackCanceller?
+    private var musicGate = ResidualMusicGate()
     private var processedSamples = 0
     private var inputPeak = AudioLevel.silence
     private var cleanedPeak = AudioLevel.silence
@@ -73,6 +74,7 @@ final class GuitarProcessor: @unchecked Sendable {
             planner = StrumLightPlanner(settings: settings)
             canceller = cancelMacAudio ? LoopbackCanceller(sampleRate: sampleRate, weights: savedFilter) : nil
             canceller?.onCalibrated = { [weak self] weights in self?.onCalibrated?(weights) }
+            musicGate.reset()
             processedSamples = 0
             lastAudio = Date()
             _ = capture.drain()
@@ -128,12 +130,15 @@ final class GuitarProcessor: @unchecked Sendable {
         inputPeak = max(inputPeak, AudioLevel.decibels(input))
 
         var cleaned = input
+        var removedMusic: Float = 0
         if let canceller, let reference {
             let macLevel = AudioLevel.decibels(reference)
             macPeak = max(macPeak, macLevel)
             if macLevel > -70 { lastMacAudio = now }
             cleaned = canceller.process(input: input, reference: reference)
+            removedMusic = canceller.lastEstimatePower
         }
+        let chunkTime = Double(processedSamples) / sampleRate
         processedSamples += input.count
 
         for hit in detector.process(cleaned) {
@@ -143,7 +148,16 @@ final class GuitarProcessor: @unchecked Sendable {
         let cleanedLevel = AudioLevel.decibels(cleaned)
         cleanedPeak = max(cleanedPeak, cleanedLevel)
         if !cleaned.isEmpty {
-            follow(level: cleanedLevel, samples: cleaned.count)
+            // Take out what is probably leftover music (sharp drum hits)
+            // before the level reaches the lights.
+            // (The level before the gate still decides whether the strings
+            // stopped: a drum hit the gate took out isn't a stop.)
+            var guitarLevel = cleanedLevel
+            if canceller != nil {
+                let power = cleaned.withUnsafeBufferPointer { AudioLevel.power($0) }
+                guitarLevel = AudioLevel.decibels(power: musicGate.guitarPower(cleaned: power, music: removedMusic, at: chunkTime))
+            }
+            follow(level: guitarLevel, heard: cleanedLevel, samples: cleaned.count)
         }
         sendSnapshotIfDue(now)
     }
@@ -161,7 +175,7 @@ final class GuitarProcessor: @unchecked Sendable {
         onStrum?(StrumReport(hit: hit, brightness: brightness, ignored: ignored))
     }
 
-    private func follow(level: Float, samples: Int) {
+    private func follow(level: Float, heard: Float, samples: Int) {
         // Same rule as for strums: no light while calibrating or while Mac
         // audio plays and isn't being removed yet.
         var blocked = false
@@ -171,7 +185,8 @@ final class GuitarProcessor: @unchecked Sendable {
         let duration = Double(samples) / sampleRate
         let change = follower.update(level: blocked ? AudioLevel.silence : level, duration: duration,
                                      at: Double(processedSamples) / sampleRate,
-                                     minimumStrength: planner.settings.minimumStrength, hardLevel: planner.hardLevel)
+                                     minimumStrength: planner.settings.minimumStrength, hardLevel: planner.hardLevel,
+                                     heard: blocked ? AudioLevel.silence : heard)
         if let change, lightsEnabled {
             sender.show(step: change, of: Self.followSteps)
         }

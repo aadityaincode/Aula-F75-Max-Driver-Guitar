@@ -30,7 +30,19 @@ device="$(
 )"
 osascript "${DMG_STYLE_SCRIPT}" "$mount_dir" "${APP_NAME}"
 sync
-hdiutil detach "$device"
+
+# Finder or Spotlight can still hold the volume for a moment ("Resource busy"
+# on CI runners), so retry the eject before forcing it.
+detach_image() {
+    local attempt
+    for attempt in 1 2 3 4 5; do
+        if hdiutil detach "$1"; then return 0; fi
+        echo "Disk image busy, retrying eject (${attempt}/5)..." >&2
+        sleep $((attempt * 2))
+    done
+    hdiutil detach -force "$1"
+}
+detach_image "$device"
 device=""
 
 hdiutil convert "${DMG_RW_PATH}" \

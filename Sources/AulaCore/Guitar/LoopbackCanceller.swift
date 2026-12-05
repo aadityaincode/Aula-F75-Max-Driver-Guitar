@@ -9,12 +9,15 @@ import Foundation
 /// delay drifts by ~13 samples/s because the interface runs on its own clock.
 /// So the canceller:
 ///
-/// 1. measures the delay every half second by cross-correlation and follows
-///    it with an alpha-beta tracker (delay + drift rate);
+/// 1. measures the delay every half second by cross-correlation, plus quick
+///    46 ms measurements in between when they are clear, and follows it with
+///    a line (delay + drift rate) fitted through the recent measurements;
 /// 2. re-samples the reference at that fractional delay (windowed sinc);
 /// 3. subtracts it with a short NLMS filter that learns fast during
 ///    calibration (guitar silent), then only slowly while the guitar plays,
-///    except when the cleaned signal is quiet (guitar resting).
+///    except when the cleaned signal is quiet (guitar resting), and only as
+///    far as the leftover is likely music; it falls back to the calibrated
+///    filter if the output ever gets much louder than the input.
 ///
 /// Fast learning while the guitar plays damages the guitar ("double-talk"),
 /// which is why calibration exists. Not thread-safe: use it from one queue.
@@ -48,8 +51,14 @@ public final class LoopbackCanceller {
     public var minimumMatch: Float = 0.4
     /// A measurement this clear is trusted even when it disagrees with the drift line.
     public var strongMatch: Float = 0.75
+    /// Minimum correlation for a quick (46 ms) measurement to count.
+    public var fineMatch: Float = 0.9
 
     public private(set) var weights: [Float]
+    /// Mean power of the music the filter removed in the last `process` call
+    /// (what the loopback copy is predicted to be), for the residual gate.
+    public private(set) var lastEstimatePower: Float = 0
+    private var estimateSum: Float = 0
     public private(set) var isCalibrated = false
     /// Called on the processing queue when calibration finishes.
     public var onCalibrated: (([Float]) -> Void)?
@@ -76,6 +85,13 @@ public final class LoopbackCanceller {
     private var offLineSide = 0
     private let hop: Int
     private let window: Int
+    /// Quick measurements between the half-second ones: short windows, close
+    /// to the predicted delay, kept only when very clear. They let the line
+    /// follow a drift that turns around within a second (drum tracks showed
+    /// the slow measurements alone leave sharp hits uncancelled then).
+    private let fineHop: Int
+    private let fineWindow: Int
+    private var lastFineAt = 0
 
     // NLMS.
     private var smoothedError: Float = 1
@@ -83,6 +99,16 @@ public final class LoopbackCanceller {
     private let release: Float
     private var calibrationLeft = 0
     private var calibrationLength = 0
+    /// Short-term power of the filter's music estimate, the cleaned output
+    /// and the raw input (~20 ms).
+    private var estimatePower: Float = 0
+    private var outputPower: Float = 0
+    private var inputPower: Float = 0
+    private let powerSmoothing: Float
+    /// The calibrated (or loaded) filter, to go back to if learning goes wrong.
+    private var trustedWeights: [Float]?
+    /// Samples in a row the output has been much louder than the input.
+    private var divergingFor = 0
     private var scratch = [Float](repeating: 0, count: LoopbackCanceller.taps)
 
     private let sincTable: [[Float]]
@@ -91,10 +117,14 @@ public final class LoopbackCanceller {
         self.sampleRate = sampleRate
         hop = max(Int(sampleRate / 2), 64)
         window = max(Int(sampleRate / 2), 64)
+        fineWindow = max(Int(0.046 * sampleRate), 32)
+        fineHop = fineWindow / 2
         attack = Float(1 / (0.001 * sampleRate))
         release = Float(1 / (0.05 * sampleRate))
+        powerSmoothing = Float(1 / (0.02 * sampleRate))
         if let weights, weights.count == Self.taps {
             self.weights = weights
+            trustedWeights = weights
             isCalibrated = true
         } else {
             self.weights = [Float](repeating: 0, count: Self.taps)
@@ -138,9 +168,14 @@ public final class LoopbackCanceller {
             lastMeasurementAt = historyEnd
             measureDelay()
         }
+        if historyEnd - lastFineAt >= fineHop {
+            lastFineAt = historyEnd
+            measureFine()
+        }
 
         var output: [Float] = []
         output.reserveCapacity(count + 64)
+        estimateSum = 0
         while nextOutput < historyEnd {
             guard let delay = delay(at: nextOutput) else {
                 output.append(input[nextOutput - historyStart])
@@ -154,6 +189,7 @@ public final class LoopbackCanceller {
             nextOutput += 1
         }
         trimHistory()
+        lastEstimatePower = output.isEmpty ? 0 : estimateSum / Float(output.count)
         return output
     }
 
@@ -254,6 +290,27 @@ public final class LoopbackCanceller {
         lastMeasured = end
     }
 
+    /// A quick measurement while locked: a short window searched a few
+    /// samples around the line. Only clear matches inside the search count.
+    private func measureFine() {
+        guard anchorDelay != nil, let last = lastMeasured, historyEnd - last <= Int(3 * sampleRate),
+              let newest = delay(at: historyEnd) else { return }
+        let span = max(Int((8 * sampleRate / 44_100).rounded(.up)) + 2, 3)
+        // Leave room after the window for a negative delay's reference samples.
+        let end = historyEnd - max(0, span - Int(newest.rounded())) - 1
+        let start = end - fineWindow
+        let center = start + fineWindow / 2
+        guard start - historyStart >= 0, let predicted = delay(at: center) else { return }
+        let middle = Int(predicted.rounded())
+        guard let found = bestDelay(windowStart: start, lags: (middle - span)...(middle + span), length: fineWindow),
+              found.match >= fineMatch, abs(found.delay - predicted) < Double(span - 1) else { return }
+        measurements.append((center, found.delay))
+        let horizon = center - Int(4 * sampleRate)
+        measurements.removeAll { $0.index < horizon }
+        fitDelayLine(at: center)
+        lastMeasured = end
+    }
+
     /// Drops the delay so it is found again from scratch. Until then the input
     /// passes through and the status shows no delay.
     private func forgetDelay() {
@@ -272,11 +329,15 @@ public final class LoopbackCanceller {
             anchorDelay = latest.delay
             return
         }
-        let n = Double(measurements.count)
-        let meanT = measurements.reduce(0.0) { $0 + Double($1.index - center) } / n
-        let meanD = measurements.reduce(0.0) { $0 + $1.delay } / n
+        // With enough quick measurements, fit only the last second so the
+        // line follows turns; otherwise use all (up to 4 s).
+        let lastSecond = measurements.filter { center - $0.index <= Int(sampleRate) }
+        let points = lastSecond.count >= 8 ? lastSecond : measurements
+        let n = Double(points.count)
+        let meanT = points.reduce(0.0) { $0 + Double($1.index - center) } / n
+        let meanD = points.reduce(0.0) { $0 + $1.delay } / n
         var covariance = 0.0, variance = 0.0
-        for point in measurements {
+        for point in points {
             let t = Double(point.index - center) - meanT
             covariance += t * (point.delay - meanD)
             variance += t * t
@@ -307,7 +368,8 @@ public final class LoopbackCanceller {
     }
 
     /// Best lag in `lags` for the window, with a parabolic sub-sample peak.
-    private func bestDelay(windowStart: Int, lags: ClosedRange<Int>) -> (delay: Double, match: Float)? {
+    private func bestDelay(windowStart: Int, lags: ClosedRange<Int>, length: Int? = nil) -> (delay: Double, match: Float)? {
+        let window = length ?? self.window
         var scores: [Float] = []
         scores.reserveCapacity(lags.count)
         for lag in lags {
@@ -380,7 +442,12 @@ public final class LoopbackCanceller {
             estimate += weights[k] * value
             energy += value * value
         }
-        let error = input[index - historyStart] - estimate
+        let sample = input[index - historyStart]
+        let error = sample - estimate
+        estimateSum += estimate * estimate
+        estimatePower += powerSmoothing * (estimate * estimate - estimatePower)
+        outputPower += powerSmoothing * (error * error - outputPower)
+        inputPower += powerSmoothing * (sample * sample - inputPower)
 
         var rate = playingRate
         if calibrationLeft > 0 {
@@ -389,16 +456,40 @@ public final class LoopbackCanceller {
             if calibrationLeft == 0 {
                 isCalibrated = true
                 calibrationLength = 0
+                trustedWeights = weights
                 onCalibrated?(weights)
             }
         } else {
             let squared = error * error
             smoothedError += (squared > smoothedError ? attack : release) * (squared - smoothedError)
             if AudioLevel.decibels(power: smoothedError) < quietLevel { rate = fastRate }
+            // Learn only as much as the leftover is likely music: when the
+            // guitar is far louder than the music estimate (or the music
+            // pauses between drum hits) learning would only fit the guitar
+            // and blow the filter up.
+            rate *= estimatePower / (estimatePower + outputPower + 1e-12)
+            if guardAgainstDivergence() { return sample }
         }
-        let step = rate * error / (energy + 1e-6)
+        // The floor (−50 dB per tap) keeps the fading tail of a drum hit
+        // from making huge steps while the guitar plays loudly.
+        let step = rate * error / (energy + Float(taps) * 1e-5)
         for k in 0..<taps { weights[k] += step * scratch[k] }
         return error
+    }
+
+    /// A working filter never makes the input much louder. If the output stays
+    /// 6 dB above the input for 50 ms, go back to the calibrated filter.
+    private func guardAgainstDivergence() -> Bool {
+        guard outputPower > 4 * inputPower, inputPower > 1e-9 else {
+            divergingFor = 0
+            return false
+        }
+        divergingFor += 1
+        guard divergingFor >= Int(0.05 * sampleRate) else { return false }
+        divergingFor = 0
+        weights = trustedWeights ?? [Float](repeating: 0, count: Self.taps)
+        outputPower = inputPower
+        return true
     }
 
     // MARK: - Housekeeping

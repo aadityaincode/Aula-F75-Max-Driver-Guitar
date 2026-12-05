@@ -308,11 +308,109 @@ struct LoopbackCancellerTests {
         #expect(removed > 25, "music only reduced by \(removed) dB")
     }
 
+    /// Drum-like music: short bursts with silence between them.
+    private func drums(seconds: Double, seed: UInt64) -> [Float] {
+        let noise = music(seconds: seconds, seed: seed)
+        let period = Int(0.4 * rate), hit = Int(0.06 * rate)
+        return noise.indices.map { n in
+            let phase = n % period
+            return phase < hit ? noise[n] * 3 * Float(hit - phase) / Float(hit) : 0
+        }
+    }
+
+    @Test func staysStableWhenTheGuitarPlaysOverDrums() {
+        // Learning between drum hits (music silent, guitar loud) used to blow
+        // the filter up: the output got 20–30 dB louder than the input.
+        let reference = drums(seconds: 12, seed: 17)
+        let echo = loopback(of: reference, gain: 0.25) { _ in 40 }
+        // Calibration counts from when the delay is found, so the guitar
+        // starts after it is over.
+        var guitar = silence(seconds: 5, rate: rate)
+        while guitar.count < echo.count { guitar += pluck(amplitude: 0.3, seconds: 0.5, rate: rate, decay: 2) }
+        guitar = Array(guitar.prefix(echo.count))
+        let input = zip(echo, guitar).map { $0 + $1 }
+
+        let canceller = LoopbackCanceller(sampleRate: rate)
+        canceller.startCalibration(seconds: 3)
+        let output = run(canceller, input: input, reference: reference)
+
+        #expect(canceller.status.isCalibrated)
+        let block = Int(0.05 * rate)
+        var worst: Float = -120
+        for start in stride(from: Int(5 * rate), to: output.count - block, by: block) {
+            worst = max(worst, level(output, start..<(start + block)) - level(input, start..<(start + block)))
+        }
+        #expect(worst < 3, "output got \(worst) dB louder than the input")
+        let playing = Int(5 * rate)..<output.count
+        let leftover = AudioLevel.decibels(zip(output[playing], guitar[playing]).map { $0 - $1 })
+        #expect(level(guitar, playing) - leftover > 12, "leftover \(leftover) dB")
+    }
+
+    @Test func followsADriftThatTurnsQuickly() {
+        // Like the drum-track take: the delay rises fast, then turns around.
+        // The half-second measurements alone took seconds to notice.
+        let reference = music(seconds: 9, seed: 23)
+        let turn = 5 * rate
+        let trueDelay = { (n: Int) -> Double in
+            let t = Double(n)
+            return t < turn ? 40 + t * 6 / self.rate : 70 - (t - turn) * 6 / self.rate
+        }
+        let input = loopback(of: reference, gain: 0.25, delay: trueDelay)
+        let canceller = LoopbackCanceller(sampleRate: rate)
+        canceller.startCalibration(seconds: 2)
+        var worstAfterTurn = 0.0, produced = 0, index = 0
+        while index < input.count {
+            let end = min(index + 256, input.count)
+            produced += canceller.process(input: Array(input[index..<end]), reference: Array(reference[index..<end])).count
+            index = end
+            // From one second after the turn on, the line is back on the delay.
+            if Double(produced) > turn + rate, let delay = canceller.status.delay {
+                worstAfterTurn = max(worstAfterTurn, abs(delay - trueDelay(produced)))
+            }
+        }
+        #expect(worstAfterTurn < 0.5, "delay off by \(worstAfterTurn) samples after the turn")
+    }
+
     @Test func savedFilterCountsAsCalibrated() {
         let weights = [Float](repeating: 0.01, count: LoopbackCanceller.taps)
         let canceller = LoopbackCanceller(sampleRate: rate, weights: weights)
         #expect(canceller.status.isCalibrated)
         #expect(canceller.weights == weights)
+    }
+}
+
+struct ResidualMusicGateTests {
+    /// Feeds music chunks every 5 ms: power alternates between hits and quiet.
+    private func feed(_ gate: inout ResidualMusicGate, seconds: Double, leak: Float, guitar: Float = 0,
+                      from start: Double = 0) -> [Float] {
+        stride(from: start, to: start + seconds, by: 0.005).enumerated().map { index, time in
+            let music: Float = index % 40 < 4 ? 1e-2 : 1e-4 // hit (−20 dB) every 0.2 s
+            return gate.guitarPower(cleaned: leak * music + guitar, music: music, at: time)
+        }
+    }
+
+    @Test func removesLeftoverDrumHits() {
+        var gate = ResidualMusicGate()
+        let out = feed(&gate, seconds: 3, leak: 1e-2) // music leaks at −20 dB of itself
+        #expect(out.dropFirst(20).allSatisfy { $0 == 0 })
+    }
+
+    @Test func keepsGuitarAboveTheLeftover() {
+        var gate = ResidualMusicGate()
+        _ = feed(&gate, seconds: 2, leak: 1e-3)
+        // Strums of 0.3 s every second, at −30 dB: far above the leftover
+        // (−50 dB at hits). The hits between strums show the real leak.
+        let guitar: Float = 1e-3
+        for second in 2..<5 {
+            let strum = feed(&gate, seconds: 0.3, leak: 1e-3, guitar: guitar, from: Double(second))
+            #expect(strum.allSatisfy { $0 > guitar * 0.5 })
+            _ = feed(&gate, seconds: 0.7, leak: 1e-3, from: Double(second) + 0.3)
+        }
+    }
+
+    @Test func passesEverythingWithoutMusic() {
+        var gate = ResidualMusicGate()
+        #expect(gate.guitarPower(cleaned: 1e-4, music: 0, at: 0) == 1e-4)
     }
 }
 
@@ -346,6 +444,46 @@ struct LightFollowerTests {
     @Test func staysDarkBelowTheMinimum() {
         var follower = LightFollower()
         #expect(run(&follower, levels: Array(repeating: -50, count: 100)).isEmpty)
+    }
+
+    @Test func mutedStringsGoDarkAtOnce() {
+        var follower = LightFollower()
+        // A hard chord, then the strings are muted (down to the noise floor).
+        let levels: [Float] = Array(repeating: -20, count: 30) + Array(repeating: -75, count: 50)
+        var darkAt: Int?
+        for (index, level) in levels.enumerated() {
+            _ = follower.update(level: level, duration: 0.01, at: Double(index) * 0.01, minimumStrength: -45, hardLevel: -20)
+            if index >= 30, follower.level == 0, darkAt == nil { darkAt = index - 30 }
+        }
+        // Within the 60 ms hold plus a chunk, in one change from full.
+        #expect((darkAt ?? 99) <= 8, "dark after \(darkAt.map { "\($0 * 10) ms" } ?? "never")")
+        #expect(follower.stopCount == 1)
+    }
+
+    @Test func ringingChordIsNotAStop() {
+        var follower = LightFollower()
+        // A strum's attack falling quickly to a chord that rings on, fading slowly.
+        let levels: [Float] = Array(repeating: -12, count: 5) + (0..<300).map { -28 - Float($0) * 0.05 }
+        let changes = run(&follower, levels: levels)
+        #expect(follower.stopCount == 0)
+        #expect(changes.first == 5 && changes.last != 0) // still lit at the end, stepping down
+        #expect(changes.count > 2)
+    }
+
+    @Test func drumHitTakenOutIsNotAStop() {
+        var follower = LightFollower()
+        // The music gate removes 100 ms (level silent) while the guitar keeps
+        // ringing underneath (heard before the gate stays at −25 dB).
+        var changes: [Int] = []
+        for index in 0..<60 {
+            let gated: Float = (30..<40).contains(index) ? AudioLevel.silence : -25
+            if let change = follower.update(level: gated, duration: 0.01, at: Double(index) * 0.01,
+                                            minimumStrength: -45, hardLevel: -20, heard: -25) {
+                changes.append(change)
+            }
+        }
+        #expect(follower.stopCount == 0)
+        #expect(changes.allSatisfy { $0 > 0 })
     }
 }
 

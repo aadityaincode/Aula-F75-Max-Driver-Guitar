@@ -90,6 +90,16 @@ public struct StrumLightPlanner: Sendable {
 /// clearly crosses a step (hysteresis), quick dips inside a chord are held
 /// over by a slow release, and steps down are at least `minimumInterval`
 /// apart. Steps up are never delayed, so a strum lights up at once.
+///
+/// A stop is the exception: when the sound falls `stopDrop` dB or more below
+/// its level just before, to near the minimum strength, and stays there for
+/// `stopHold`, the strings were muted, so the lights go dark in one change.
+/// A ringing chord fades far slower than that and keeps its slow release; the
+/// quick fall from a strum's attack to its ringing stays above the minimum. The hold
+/// rides over short dips such as pick attacks. Stops are judged on `heard`,
+/// the level before leftover music was taken out: the most the guitar can
+/// be. So a drum hit removed by the music gate never looks like a stop, but
+/// strings muted over a drum track still do.
 public struct LightFollower: Sendable {
     /// How fast the held level may fall, dB per second.
     public var releasePerSecond: Float = 30
@@ -100,21 +110,37 @@ public struct LightFollower: Sendable {
     /// Number of lit steps (1…steps). 5 matches the keyboard's brightness
     /// levels; more steps need dimming by colour.
     public var steps = 5
+    /// A fall of at least this many dB below the level just before counts as
+    /// a stop. (Tuned on replays: muted strings over a drum track went dark
+    /// in 65–150 ms instead of fading for seconds; ringing chords kept fading.)
+    public var stopDrop: Float = 15
+    /// How long the sound must stay down to count as a stop, seconds.
+    public var stopHold: Double = 0.06
+    /// How far back "the level just before" looks, seconds.
+    public var stopLookBack: Double = 0.15
+    /// A stop must end at most this many dB above the minimum strength.
+    public var stopFloorMargin: Float = 3
 
     /// Step shown now: 0 = dark, 1…`steps` = lit.
     public private(set) var level = 0
     public private(set) var envelope = AudioLevel.silence
+    /// Stops seen so far (for diagnostics).
+    public private(set) var stopCount = 0
     private var lastChange = -Double.infinity
+    private var recent: [(time: Double, level: Float)] = []
 
     public init() {}
 
     /// Feeds the level of the latest audio (dB) lasting `duration` seconds,
     /// ending at `time`. Returns the new brightness when it changes.
+    /// `heard`: the level before leftover music was removed (defaults to `level`).
     public mutating func update(level input: Float, duration: Double, at time: Double,
-                                minimumStrength: Float, hardLevel: Float) -> Int? {
+                                minimumStrength: Float, hardLevel: Float, heard: Float? = nil) -> Int? {
         envelope = max(input, envelope - releasePerSecond * Float(duration))
+        let stopped = detectStop(heard: max(heard ?? input, input), at: time,
+                                 floor: minimumStrength + stopFloorMargin)
         let target = desiredLevel(minimumStrength: minimumStrength, hardLevel: hardLevel)
-        guard target != level, target > level || time - lastChange >= minimumInterval else { return nil }
+        guard target != level, target > level || stopped || time - lastChange >= minimumInterval else { return nil }
         level = target
         lastChange = time
         return target
@@ -124,6 +150,25 @@ public struct LightFollower: Sendable {
         level = 0
         envelope = AudioLevel.silence
         lastChange = -Double.infinity
+        recent.removeAll()
+    }
+
+    /// True when the strings were just stopped; the envelope then drops to
+    /// the level heard since.
+    private mutating func detectStop(heard: Float, at time: Double, floor: Float) -> Bool {
+        recent.append((time, heard))
+        let holdStart = time - stopHold
+        while let first = recent.first, first.time < holdStart - stopLookBack {
+            recent.removeFirst()
+        }
+        guard level > 0 else { return false }
+        let before = recent.lazy.filter { $0.time <= holdStart }.map(\.level).max()
+        let since = recent.lazy.filter { $0.time > holdStart }.map(\.level).max()
+        guard let before, let since, since <= before - stopDrop, since <= floor,
+              envelope > since + stopDrop / 2 else { return false }
+        envelope = min(envelope, since)
+        stopCount += 1
+        return true
     }
 
     private func desiredLevel(minimumStrength: Float, hardLevel: Float) -> Int {

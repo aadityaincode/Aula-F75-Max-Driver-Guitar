@@ -4,6 +4,8 @@ A fork of [Aula F75 Max Driver](https://github.com/VitalyArt/Aula-F75-Max-Driver
 by [Vitaly](https://github.com/VitalyArt) that adds **Guitar Mode**: the
 keyboard lighting follows your guitar.
 
+**[Download the latest version](https://github.com/aadityaincode/Aula-F75-Max-Driver-Guitar/releases/latest)**
+
 ## What this fork adds
 
 - A **Guitar** tab (macOS): the keyboard brightness follows how hard you play,
@@ -19,16 +21,7 @@ keyboard lighting follows your guitar.
 - The keyboard on its 2.4G receiver
 - A guitar audio interface connected over USB
 
-## Download
-
-Get the DMG (`AulaF75MaxDriver-v….dmg`) from the
-[latest release](https://github.com/aadityaincode/Aula-F75-Max-Driver-Guitar/releases/latest),
-open it and drag the app into Applications. The app isn't notarized, so the
-first time, right-click it in Applications and choose **Open**.
-
 ## Build
-
-To build it yourself instead:
 
     make macos-run
 
